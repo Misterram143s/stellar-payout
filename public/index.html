@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Stellar Payout Splitter (testnet)</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         background: #0b0f14; color: #e6edf3; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { color: #8b949e; margin: 0 0 24px; }
+  section { border: 1px solid #21262d; border-radius: 10px; padding: 16px; margin-bottom: 16px; background: #0f151c; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: #8b949e; margin: 0 0 12px; }
+  label { display: block; font-size: 13px; color: #8b949e; margin: 10px 0 4px; }
+  input, textarea { width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid #30363d;
+                    background: #0b0f14; color: #e6edf3; font: inherit; }
+  textarea { min-height: 120px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  button { margin-top: 12px; padding: 9px 14px; border-radius: 8px; border: 1px solid #2f81f7;
+           background: #1f6feb; color: #fff; font: inherit; cursor: pointer; }
+  button.secondary { background: transparent; color: #2f81f7; }
+  button:disabled { opacity: .5; cursor: default; }
+  pre { white-space: pre-wrap; word-break: break-all; background: #0b0f14; border: 1px solid #21262d;
+        border-radius: 8px; padding: 12px; font-size: 12.5px; }
+  a { color: #58a6ff; }
+  .warn { color: #d29922; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Stellar Payout Splitter</h1>
+  <p class="sub">One transaction, many recipients. Built for community payouts: mods, contributors, bounties. Testnet only.</p>
+
+  <section>
+    <h2>1. Source account</h2>
+    <p class="warn">Testnet demo. The secret key stays in this browser tab only. Never use a mainnet key here.</p>
+    <button id="newacct">Create and fund a testnet account</button>
+    <label for="pub">Public key</label>
+    <input id="pub" placeholder="G..." readonly />
+    <label for="sec">Secret key (testnet)</label>
+    <input id="sec" placeholder="S..." />
+    <button class="secondary" id="bal">Check balance</button>
+  </section>
+
+  <section>
+    <h2>2. Recipients</h2>
+    <label for="rec">One per line: address,amount in XLM</label>
+    <textarea id="rec" placeholder="GABC...,1.5&#10;GDEF...,0.25"></textarea>
+    <label for="memo">Memo (optional, max 28 chars)</label>
+    <input id="memo" maxlength="28" placeholder="mod payouts" />
+    <label for="asset">Asset (XLM, or CODE:ISSUER for an issued asset)</label>
+    <input id="asset" placeholder="XLM" />
+    <button class="secondary" id="preview">Preview</button>
+    <button id="send">Send payout</button>
+  </section>
+
+  <section>
+    <h2>Result</h2>
+    <pre id="out">Nothing yet.</pre>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const out = (v) => { $("out").textContent = typeof v === "string" ? v : JSON.stringify(v, null, 2); };
+
+async function post(path, body) {
+  const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" },
+                                  body: JSON.stringify(body || {}) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+$("newacct").onclick = async () => {
+  out("Funding a new testnet account...");
+  try {
+    const acct = await post("/api/account");
+    $("pub").value = acct.publicKey;
+    $("sec").value = acct.secret;
+    out({ created: acct.publicKey, explorer: acct.explorer, fundedBy: acct.fundedTx });
+  } catch (e) { out("error: " + e.message); }
+};
+
+$("bal").onclick = async () => {
+  try { out(await post("/api/balance", { publicKey: $("pub").value })); }
+  catch (e) { out("error: " + e.message); }
+};
+
+$("preview").onclick = async () => {
+  try {
+    out(await post("/api/preview", { secret: $("sec").value, recipients: $("rec").value, memo: $("memo").value, asset: $("asset").value }));
+  } catch (e) { out("error: " + e.message); }
+};
+
+$("send").onclick = async () => {
+  $("send").disabled = true;
+  out("Submitting to Stellar testnet...");
+  try {
+    const res = await post("/api/send", { secret: $("sec").value, recipients: $("rec").value, memo: $("memo").value, asset: $("asset").value });
+    out(res);
+  } catch (e) { out("error: " + e.message); }
+  $("send").disabled = false;
+};
+</script>
+</body>
+</html>
