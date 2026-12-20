@@ -1,0 +1,23 @@
+{
+  "name": "stellar-payout",
+  "version": "1.0.0",
+  "description": "Split one Stellar payment across many recipients in a single transaction. Community payouts for mods, contributors and bounties.",
+  "type": "module",
+  "main": "src/payout.js",
+  "scripts": {
+    "start": "node server.js",
+    "cli": "node cli.js",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "stellar",
+    "soroban",
+    "payments",
+    "payouts",
+    "xlm"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@stellar/stellar-sdk": "^17.5.0"
+  }
+}
