@@ -49,7 +49,7 @@ Create and fund a testnet account:
 node cli.js new-account
 ```
 
-That prints a public key, a testnet secret key, and the friendbot transaction that funded it.
+That prints a public key, a fresh testnet secret key, and the friendbot transaction that funded it. This is a throwaway demo signer: it only ever holds test XLM, and you should throw it away when you are done.
 
 Put your recipients in a CSV:
 
@@ -63,15 +63,32 @@ GAMPUWXTGSYLSRMQBMJRVPXS6RSTCBWUS54TIJKTAT3BSEVN653YKGPV,1
 Or split a total evenly across a list of addresses:
 
 ```bash
-node cli.js split --secret S... --addresses examples/mods-addresses.txt --total 3 --memo "split test"
+node cli.js split --addresses examples/mods-addresses.txt --total 3 --memo "split test"
 ```
 
 Preview, then send:
 
 ```bash
-node cli.js send --secret S... --file examples/mods.csv --memo "mod payouts" --dry-run
-node cli.js send --secret S... --file examples/mods.csv --memo "mod payouts"
+node cli.js send --file examples/mods.csv --memo "mod payouts" --dry-run
+node cli.js send --file examples/mods.csv --memo "mod payouts"
 ```
+
+### Where the signer comes from
+
+The CLI never takes a secret key as a command-line argument in these examples. A command line lands in your shell history and in the process list, so a key typed there is a key leaked. Instead it looks for the signer in this order:
+
+1. `--secret-file PATH` - reads the first line of a file. Keep it out of git and `chmod 600` it:
+
+   ```bash
+   umask 077
+   node cli.js new-account | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const j=JSON.parse(d);require("fs").writeFileSync("testnet.key",j.secret,{mode:0o600});console.log("wrote testnet.key for",j.publicKey)})'
+   node cli.js balance --secret-file testnet.key
+   ```
+
+2. `STELLAR_SECRET` in the environment - for a container or CI job where the secret is injected, not typed.
+3. A hidden prompt: run `node cli.js send --file examples/mods.csv` in a terminal with no file and no env var, and it asks for the key without echoing it.
+
+`--secret` still works for compatibility, but it prints a warning because of exactly that leak. Everything here is testnet: there is no mainnet support and no mainnet testing.
 
 Or use the browser UI:
 
@@ -88,12 +105,13 @@ Environment variables: `HORIZON_URL` (default `https://horizon-testnet.stellar.o
 - **No Soroban contract yet.** This version uses native XLM payments through Horizon, not a smart contract. A contract-based version (escrow that releases on approval, or a payout registry with per-run history) is the natural next step and is not built.
 - **Issued assets are untested against a live issuer.** The code path takes `CODE:ISSUER`, but I only ran native XLM payouts on testnet.
 - **No scheduling or retries.** If a transaction fails you see the error and run it again.
-- **Secret keys are passed on the command line** in the CLI examples. Fine for a testnet demo, not what you would do in production; a real version would read from a keystore or a hardware signer.
+- **The signer is read from a file, an environment variable, or a hidden prompt** - never from argv in the documented flow. It is still a raw secret in memory; a real version would sign through a keystore or a hardware signer.
+- **Testnet only.** Nothing here has been run against mainnet, and `STELLAR_NETWORK=public` is untested.
 - **The UI has no accounts or persistence.** Every reload starts fresh.
 
 ## Tests
 
-`npm test` runs the unit tests (amount parsing, duplicate merging, even split, affordability, asset parsing). CI runs the same command on every push.
+`npm test` runs the unit tests (amount parsing, duplicate merging, even split, affordability, asset parsing). Run it after any change; there is no CI pipeline in this repo yet.
 
 ## How it is put together
 
