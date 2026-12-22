@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PayRun — one transaction, many recipients (Stellar testnet)</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         background: #0b0f14; color: #e6edf3; }
+  main { max-width: 820px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { color: #8b949e; margin: 0 0 20px; }
+  section { border: 1px solid #21262d; border-radius: 10px; padding: 16px; margin-bottom: 16px; background: #0f151c; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: #8b949e; margin: 0 0 12px; }
+  label { display: block; font-size: 13px; color: #8b949e; margin: 10px 0 4px; }
+  input, textarea { width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid #30363d;
+                    background: #0b0f14; color: #e6edf3; font: inherit; }
+  textarea { min-height: 130px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  button { margin-top: 12px; padding: 9px 14px; border-radius: 8px; border: 1px solid #2f81f7;
+           background: #1f6feb; color: #fff; font: inherit; cursor: pointer; }
+  button.secondary { background: transparent; color: #2f81f7; }
+  button:disabled { opacity: .5; cursor: default; }
+  pre { white-space: pre-wrap; word-break: break-all; background: #0b0f14; border: 1px solid #21262d;
+        border-radius: 8px; padding: 12px; font-size: 12.5px; margin: 0; }
+  a { color: #58a6ff; }
+  .warn { color: #d29922; font-size: 13px; }
+  .ok { color: #3fb950; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .row > div { flex: 1 1 220px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid #21262d; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <h1>PayRun</h1>
+  <p class="sub">One Stellar transaction, many recipients. Built for community payouts: mods, contributors, bounty winners. <strong>Testnet only.</strong> Your secret key never leaves this browser tab: there is no server in this flow.</p>
+
+  <section>
+    <h2>1. Source account</h2>
+    <p class="warn">Testnet only. Do not paste a mainnet key here. A new key is generated in this tab and funded from the Stellar testnet faucet.</p>
+    <div class="row">
+      <div>
+        <label for="pub">Public key</label>
+        <input id="pub" placeholder="G..." readonly />
+      </div>
+      <div>
+        <label for="sec">Secret key (stays in this tab)</label>
+        <input id="sec" type="password" placeholder="S..." />
+      </div>
+    </div>
+    <div class="row">
+      <button class="secondary" id="newacct">Create and fund a testnet account</button>
+      <button class="secondary" id="bal">Check balance</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. Recipients</h2>
+    <label for="rec">One per line: address,amount (duplicates are merged, # starts a comment)</label>
+    <textarea id="rec" placeholder="# mod payouts, week 51&#10;GDFOGTC...,1.5&#10;GDYBQOP...,2.5&#10;GAMPUWX...,1"></textarea>
+    <div class="row">
+      <div>
+        <label for="memo">Memo (optional, max 28 chars)</label>
+        <input id="memo" maxlength="28" placeholder="week 51 payouts" />
+      </div>
+      <div>
+        <label for="asset">Asset (XLM, or CODE:ISSUER)</label>
+        <input id="asset" value="XLM" />
+      </div>
+    </div>
+    <div class="row">
+      <button class="secondary" id="preview">Preview (nothing sent)</button>
+      <button id="send" disabled>Sign and send</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Result</h2>
+    <pre id="out">Nothing yet.</pre>
+  </section>
+
+  <section>
+    <h2>How it works</h2>
+    <p style="color:#8b949e;font-size:13px;margin:0">
+      The page reads the source account from Horizon, merges duplicate addresses, checks the run fits under
+      the account's spendable balance while keeping the base reserve, builds one transaction with one payment
+      operation per recipient, signs it locally and submits it to Horizon. A payout run is one hash.
+    </p>
+  </section>
+</main>
+
+<script type="module">
+import {
+  Asset, Horizon, Keypair, Memo, Networks, Operation, TransactionBuilder, BASE_FEE
+} from 'https://cdn.jsdelivr.net/npm/@stellar/stellar-sdk@17/+esm';
+
+const HORIZON = 'https://horizon-testnet.stellar.org';
+const FRIENDBOT = 'https://friendbot.stellar.org';
+const server = new Horizon.Server(HORIZON);
+const $ = (id) => document.getElementById(id);
+const out = (v) => { $("out").textContent = typeof v === "string" ? v : JSON.stringify(v, null, 2); };
+
+const STROOPS = 10_000_000n;      // 1 XLM = 10^7 stroops
+const BASE_RESERVE_STROOPS = 5_000_000n; // 0.5 XLM
+let lastPreview = null;
+
+function toStroops(s) {
+  const t = String(s).trim();
+  if (!/^\d+(\.\d{1,7})?$/.test(t)) throw new Error(`bad amount "${s}" (use up to 7 decimals)`);
+  const [whole, frac = ""] = t.split(".");
+  return BigInt(whole) * STROOPS + BigInt((frac + "0000000").slice(0, 7));
+}
+function fromStroops(v) {
+  const neg = v < 0n; if (neg) v = -v;
+  const whole = v / STROOPS, frac = (v % STROOPS).toString().padStart(7, "0").replace(/0+$/, "");
+  return (neg ? "-" : "") + whole.toString() + (frac ? "." + frac : "");
+}
+
+// Parse "address,amount" lines. Duplicates merge; the amount is summed.
+function parseList(text) {
+  const map = new Map();
+  const skipped = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.split("#")[0].trim();
+    if (!line) continue;
+    const parts = line.split(/[,\s]+/).filter(Boolean);
+    if (parts.length !== 2) { skipped.push({ line: raw.trim(), why: "expected address,amount" }); continue; }
+    const [dest, amt] = parts;
+    if (!/^G[A-Z2-7]{55}$/.test(dest)) { skipped.push({ line: raw.trim(), why: "not a Stellar G address" }); continue; }
+    let stroops;
+    try { stroops = toStroops(amt); } catch (e) { skipped.push({ line: raw.trim(), why: e.message }); continue; }
+    if (stroops <= 0n) { skipped.push({ line: raw.trim(), why: "amount must be positive" }); continue; }
+    map.set(dest, (map.get(dest) || 0n) + stroops);
+  }
+  const recipients = [...map.entries()].map(([dest, stroops]) => ({ dest, stroops }));
+  const total = recipients.reduce((a, r) => a + r.stroops, 0n);
+  return { recipients, total, skipped };
+}
+
+function parseAsset(s) {
+  const t = (s || "XLM").trim();
+  if (/^xlm$/i.test(t)) return Asset.native();
+  const [code, issuer] = t.split(":");
+  if (!code || !issuer) throw new Error('asset must be "XLM" or "CODE:ISSUER"');
+  return new Asset(code, issuer);
+}
+
+$("newacct").onclick = async () => {
+  $("newacct").disabled = true;
+  out("Generating a key pair in this tab, then asking the testnet faucet to fund it...");
+  try {
+    const kp = Keypair.random();
+    $("pub").value = kp.publicKey();
+    $("sec").value = kp.secret();
+    const res = await fetch(FRIENDBOT + "/?addr=" + encodeURIComponent(kp.publicKey()));
+    const body = await res.text();
+    if (!res.ok) throw new Error("faucet said " + res.status + ": " + body.slice(0, 200));
+    out({ created: kp.publicKey(), funded: true,
+          explorer: "https://stellar.expert/explorer/testnet/account/" + kp.publicKey(),
+          note: "Testnet only. This secret is in this tab and nowhere else. Reloading the page loses it." });
+  } catch (e) { out("error: " + e.message); }
+  $("newacct").disabled = false;
+};
+
+$("bal").onclick = async () => {
+  const pub = $("pub").value.trim() || $("sec").value.trim();
+  try {
+    const kp = /^S/.test(pub) ? Keypair.fromSecret(pub) : null;
+    const account = await server.loadAccount(kp ? kp.publicKey() : pub);
+    const native = account.balances.find((b) => b.asset_type === "native");
+    out({
+      account: account.account_id,
+      xlm: native ? native.balance : "0",
+      subentries: account.subentry_count,
+      spendable: fromStroops(spendableStroops(account)) + " XLM",
+      note: "spendable = balance minus the base reserve this account must keep",
+    });
+  } catch (e) { out("error: " + e.message); }
+};
+
+function spendableStroops(account) {
+  const native = account.balances.find((b) => b.asset_type === "native");
+  if (!native) return 0n;
+  const bal = toStroops(native.balance);
+  const reserve = BASE_RESERVE_STROOPS * BigInt(2 + (account.subentry_count || 0));
+  return bal - reserve;
+}
+
+async function build() {
+  const list = parseList($("rec").value);
+  if (!list.recipients.length) throw new Error("no valid recipients" + (list.skipped.length ? " (see skipped lines)" : ""));
+  if (list.recipients.length > 100) throw new Error("a single transaction can hold 100 payments; this list has " + list.recipients.length);
+  const asset = parseAsset($("asset").value);
+  const secret = $("sec").value.trim();
+  if (!/^S/.test(secret)) throw new Error("paste the source secret key first (or create a testnet account above)");
+  const kp = Keypair.fromSecret(secret);
+  const account = await server.loadAccount(kp.publicKey());
+
+  const ops = list.recipients.map((r) => Operation.payment({
+    destination: r.dest,
+    asset,
+    amount: fromStroops(r.stroops),
+  }));
+  const fee = String(Number(BASE_FEE) * ops.length);
+  let tb = new TransactionBuilder(account, { fee, networkPassphrase: Networks.TESTNET });
+  const memo = $("memo").value.trim();
+  if (memo) tb = tb.addMemo(Memo.text(memo));
+  for (const op of ops) tb = tb.addOperation(op);
+  const tx = tb.setTimeout(180).build();
+
+  const feeStroops = BigInt(fee);
+  const spendable = spendableStroops(account);
+  const native = asset.isNative();
+  const needed = native ? list.total + feeStroops : feeStroops;
+  if (native && needed > spendable) {
+    throw new Error(`this run needs ${fromStroops(needed)} XLM (payout plus fee) but the account can spend ${fromStroops(spendable)} XLM after its reserve`);
+  }
+  if (!native) {
+    const line = account.balances.find((b) => b.asset_code === asset.code && b.asset_issuer === asset.issuer);
+    if (!line) throw new Error(`the source account does not hold ${asset.code}:${asset.issuer}`);
+    if (toStroops(line.balance) < list.total) throw new Error(`payout needs ${fromStroops(list.total)} ${asset.code}, account holds ${line.balance}`);
+  }
+  return { tx, list, asset, kp, fee, spendable };
+}
+
+$("preview").onclick = async () => {
+  $("preview").disabled = true;
+  out("Reading the account from Horizon and building the transaction...");
+  try {
+    const { tx, list, asset, fee, spendable } = await build();
+    lastPreview = { hash: tx.hash().toString("hex"), xdr: tx.toXDR(), ops: list.recipients.length };
+    $("send").disabled = false;
+    const rows = list.recipients.map((r) => `<tr><td>${r.dest.slice(0, 6)}…${r.dest.slice(-4)}</td><td class="n">${fromStroops(r.stroops)}</td></tr>`).join("");
+    out(
+      `ready\n\n` +
+      `recipients : ${list.recipients.length}\n` +
+      `total      : ${fromStroops(list.total)} ${asset.isNative() ? "XLM" : asset.code}\n` +
+      `fee        : ${fromStroops(BigInt(fee))} XLM (${list.recipients.length} operations)\n` +
+      `spendable  : ${fromStroops(spendable)} XLM after reserve\n` +
+      `tx hash    : ${lastPreview.hash}\n` +
+      (list.skipped.length ? `skipped    : ${list.skipped.length} line(s): ${list.skipped.map((s) => s.why).join("; ")}\n` : "") +
+      `\nNo network write yet. Press "Sign and send" to submit.\n\n` +
+      rows.replace(/<tr>/g, "\n").replace(/<\/td><td class="n">/g, "  ").replace(/<\/td><\/tr>/g, "").replace(/<td>/g, "  ")
+    );
+  } catch (e) { out("error: " + e.message); $("send").disabled = true; }
+  $("preview").disabled = false;
+};
+
+$("send").onclick = async () => {
+  $("send").disabled = true;
+  try {
+    const { tx, list, asset, kp } = await build();
+    tx.sign(kp);
+    out("Signed in this tab. Submitting to Horizon testnet...");
+    const res = await server.submitTransaction(tx);
+    out({
+      sent: true,
+      hash: res.hash,
+      ledger: res.ledger,
+      recipients: list.recipients.length,
+      total: fromStroops(list.total) + " " + (asset.isNative() ? "XLM" : asset.code),
+      explorer: "https://stellar.expert/explorer/testnet/tx/" + res.hash,
+      note: "One transaction. Share this link as the receipt for the payout run.",
+    });
+  } catch (e) {
+    out("error: " + (e.response?.data?.extras?.result_codes ? JSON.stringify(e.response.data.extras.result_codes) : e.message));
+  }
+  $("send").disabled = false;
+};
+</script>
+</body>
+</html>
